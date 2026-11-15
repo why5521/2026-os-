@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <clock.h>
+#include<sbi.h>
 #include <console.h>
 #include <defs.h>
 #include <kdebug.h>
@@ -11,7 +12,8 @@
 #include <vmm.h>
 
 #define TICK_NUM 100
-
+#define SHUTDOWN_AFTER 10
+int num=0;
 static void print_ticks()
 {
     cprintf("%d ticks\n", TICK_NUM);
@@ -85,7 +87,90 @@ extern struct mm_struct *check_mm_struct;
 
 //lab3 请补充你在lab3中的代码
 
+// 根据 RISC-V 指令编码规则判断指令长度：
+// 指令最低 2 位为 0b11 时是 32 位指令(4 字节)，否则是 16 位压缩指令(2 字节)。
+static inline int inst_len(uintptr_t epc) {
+    return ((*(uint16_t *)epc) & 0x3) == 0x3 ? 4 : 2;
+}
 
+/* interrupt_handler - 处理中断 */
+void interrupt_handler(struct trapframe *tf) {
+    // 中断的 cause 最高位(bit63)为 1，先去掉该标志位得到真实中断号
+    uintptr_t cause = tf->cause & ~(1UL << 63);
+    switch (cause) {
+        case IRQ_S_TIMER:
+            // 设置下一次时钟中断，保证时钟中断能够持续产生
+            clock_set_next_event();
+            ticks++;
+            if (ticks % TICK_NUM == 0) {
+                print_ticks();
+                num++;
+            }
+            if (num == SHUTDOWN_AFTER) {
+                sbi_shutdown();
+            }
+            break;
+        case IRQ_U_SOFT:
+            cprintf("User software interrupt\n");
+            break;
+        case IRQ_S_SOFT:
+            cprintf("Supervisor software interrupt\n");
+            break;
+        case IRQ_H_SOFT:
+            cprintf("Hypervisor software interrupt\n");
+            break;
+        case IRQ_M_SOFT:
+            cprintf("Machine software interrupt\n");
+            break;
+        case IRQ_U_TIMER:
+            cprintf("User timer interrupt\n");
+            break;
+        case IRQ_H_TIMER:
+            cprintf("Hypervisor timer interrupt\n");
+            break;
+        case IRQ_M_TIMER:
+            cprintf("Machine timer interrupt\n");
+            break;
+        case IRQ_U_EXT:
+            cprintf("User external interrupt\n");
+            break;
+        case IRQ_S_EXT:
+            cprintf("Supervisor external interrupt\n");
+            break;
+        case IRQ_H_EXT:
+            cprintf("Hypervisor external interrupt\n");
+            break;
+        case IRQ_M_EXT:
+            cprintf("Machine external interrupt\n");
+            break;
+        default:
+            // 无法识别的中断，输出完整 trapframe 辅助调试
+            cprintf("Unknown interrupt: cause %d\n", (int)cause);
+            print_trapframe(tf);
+            break;
+    }
+}
+
+/* exception_handler - 处理异常 */
+void exception_handler(struct trapframe *tf) {
+    switch (tf->cause) {
+        case CAUSE_ILLEGAL_INSTRUCTION:
+            cprintf("Exception type: Illegal instruction\n");
+            cprintf("Illegal instruction at 0x%08x\n", tf->epc);
+            // 跳过当前异常指令，避免返回后重复执行形成死循环
+            tf->epc += inst_len(tf->epc);
+            break;
+        case CAUSE_BREAKPOINT:
+            cprintf("Exception type: breakpoint\n");
+            cprintf("Breakpoint at 0x%08x\n", tf->epc);
+            tf->epc += inst_len(tf->epc);
+            break;
+        default:
+            // 未要求具体处理的异常，输出完整 trapframe 兜底
+            print_trapframe(tf);
+            break;
+    }
+}
 
 /* *
  * trap - handles or dispatches an exception/interrupt. if and when trap()

@@ -88,6 +88,58 @@ size_t nr_free_pages(void)
 }
 
 //lab2 请补充你在lab2中的代码
+static void page_init(void) {
+    uint64_t mem_base = get_memory_base();
+    uint64_t mem_size = get_memory_size();
+    uint64_t mem_end;
+
+    /* 设备树信息无效时终止初始化 */
+    if (mem_base == 0 || mem_size == 0) {
+        panic("page_init: invalid physical memory information");
+    }
+
+    /* 内核虚拟地址与物理地址之间的固定偏移 */
+    va_pa_offset = PHYSICAL_MEMORY_OFFSET;
+
+    /* npage 是可管理物理页号的上界，nbase 是 DRAM 起始页号 */
+    mem_end = mem_base + mem_size;
+    npage = PPN(mem_end);
+    if (npage <= nbase) {
+        panic("page_init: physical memory range too small");
+    }
+
+    /* 描述符数组紧接在内核镜像 end 之后，并按页对齐 */
+    extern char end[];
+    uintptr_t end_va = (uintptr_t)end;
+    pages = (struct Page *)ROUNDUP(end_va, PGSIZE);
+
+    /* 先把所有描述符都置为保留状态，避免未完成布局的页面被分配 */
+    for (size_t i = 0; i < npage - nbase; i++) {
+        pages[i].ref = 0;
+        pages[i].flags = 0;
+        pages[i].property = 0;
+        SetPageReserved(&pages[i]);
+    }
+
+    /* 输出探测到的物理内存范围 */
+    cprintf("physical memory map:\n");
+    cprintf("  memory: 0x%016lx, [0x%016lx, 0x%016lx].\n",
+            mem_base, mem_base, mem_end - 1);
+
+    /* 计算描述符数组末尾的物理地址，并向上按页对齐得到空闲区起点 */
+    uintptr_t pages_pa = PADDR((uintptr_t)pages);
+    uintptr_t pages_end_pa =
+        pages_pa + (npage - nbase) * sizeof(struct Page);
+    uintptr_t free_start_pa = ROUNDUP(pages_end_pa, PGSIZE);
+    /* 设备树报告的内存末端向下按页对齐，去掉不完整的尾页 */
+    uintptr_t free_end_pa = ROUNDDOWN(mem_end, PGSIZE);
+
+    if (free_start_pa < free_end_pa) {
+        struct Page *base = pa2page(free_start_pa);
+        size_t n = (free_end_pa - free_start_pa) / PGSIZE;
+        init_memmap(base, n);
+    }
+}
 
 static void enable_paging(void)
 {
@@ -221,10 +273,40 @@ struct Page *get_page(pde_t *pgdir, uintptr_t la, pte_t **ptep_store)
 }
 
 //LAB4 function1 YOUR CODE
+int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm){
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL) {
+        return -E_NO_MEM;
+    }
+    page_ref_inc(page);
+    if (*ptep & PTE_V) {
+        struct Page *old_page = pte2page(*ptep);
+        if (old_page == page) {
+            page_ref_dec(page);
+        } else {
+            page_remove(pgdir, la);
+        }
+    }
+    *ptep = pte_create(page2ppn(page), PTE_V | perm);
+    tlb_invalidate(pgdir, la);
+    return 0;
+}
 
 
-
-
+void page_remove(pde_t *pgdir, uintptr_t la){
+    
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep == NULL || !(*ptep & PTE_V)) {
+        return;
+    }
+    struct Page *page = pte2page(*ptep);
+    set_page_ref(page, page_ref(page) - 1);
+    if (page_ref(page) == 0) {
+        free_page(page);
+    }
+    *ptep = 0;
+    tlb_invalidate(pgdir, la);
+}
 
 
 

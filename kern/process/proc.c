@@ -219,6 +219,161 @@ init_main(void *arg)
 }
 
 //LAB4 function2 YOUR CODE
+static struct proc_struct *alloc_proc(void)
+{
+    struct proc_struct *proc = kmalloc(sizeof(struct proc_struct));
+    if (proc != NULL)
+    {
+        memset(proc, 0, sizeof(struct proc_struct));
+        proc->state = PROC_UNINIT;
+        proc->pid = -1;
+        proc->runs = 0;
+        proc->kstack = 0;
+        proc->need_resched = 0;
+        proc->parent = NULL;
+        proc->mm = NULL;
+        proc->tf = NULL;
+        proc->pgdir = boot_pgdir_pa;   // 内核线程共享内核页表
+        proc->flags = 0;
+        list_init(&(proc->list_link));
+        list_init(&(proc->hash_link));
+    }
+    return proc;
+}
 
+void proc_init(void){
+    int i;
 
+    list_init(&proc_list);
+    for (i = 0; i < HASH_LIST_SIZE; i++) {
+        list_init(hash_list + i);
+    }
+
+    if ((idleproc = alloc_proc()) == NULL) {
+        panic("cannot alloc idleproc.\n");
+    }
+
+    idleproc->pid = 0;
+    idleproc->state = PROC_RUNNABLE;
+    idleproc->kstack = (uintptr_t)bootstack;
+    idleproc->need_resched = 1;
+    set_proc_name(idleproc, "idleproc");
+    nr_process++;
+
+    current = idleproc;
+
+    int pid = kernel_thread(init_main, (void *)"Hello world!!", 0);
+    if (pid <= 0) {
+        panic("create init_main failed.\n");
+    }
+
+    initproc = find_proc(pid);
+    if (initproc == NULL) {
+        panic("can't find initproc.\n");
+    }
+    set_proc_name(initproc, "init");
+}
+
+int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags){
+    struct trapframe tf;
+
+    memset(&tf, 0, sizeof(struct trapframe));
+    tf.gpr.s0 = (uintptr_t)fn;
+    tf.gpr.s1 = (uintptr_t)arg;
+    tf.epc = (uintptr_t)kernel_thread_entry;
+    // 内核线程 sret 后回 S 态；SPIE=1 使 sret 后开中断，SIE=0 表示 trap 上下文关中断
+    tf.status = SSTATUS_SPP | SSTATUS_SPIE;
+
+    return do_fork(clone_flags, 0, &tf);
+}
+static void
+copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf)
+{
+    // 中断帧放在内核栈顶，栈向下增长，不会覆盖它
+    proc->tf = (struct trapframe *)(proc->kstack + KSTACKSIZE - sizeof(struct trapframe));
+    *(proc->tf) = *tf;
+
+    // a0 是子线程的返回值，0 表示这是子进程
+    proc->tf->gpr.a0 = 0;
+
+    // 内核线程 esp 为 0，用完整内核栈；用户进程使用传入的用户栈
+    proc->tf->gpr.sp = (esp == 0) ? (uintptr_t)proc->tf : esp;
+
+    // 首次调度时从 forkret -> forkrets -> __trapret 恢复现场
+    proc->context.ra = (uintptr_t)forkret;
+    proc->context.sp = (uintptr_t)(proc->tf);
+}
+
+static int
+copy_mm(uint32_t clone_flags, struct proc_struct *proc)
+{
+    assert(current->mm == NULL);
+    // 本实验只有内核线程，不复制用户地址空间
+    return 0;
+}
+
+int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf){
+    int ret = -E_NO_MEM;
+    struct proc_struct *proc;
+
+    if ((proc = alloc_proc()) == NULL) {
+        goto fork_out;
+    }
+    proc->parent = current;
+
+    if (setup_kstack(proc) != 0) {
+        goto bad_fork_cleanup_proc;
+    }
+    if (copy_mm(clone_flags, proc) != 0) {
+        goto bad_fork_cleanup_kstack;
+    }
+
+    copy_thread(proc, stack, tf);
+
+    proc->pid = get_pid();
+    hash_proc(proc);
+    list_add(&proc_list, &(proc->list_link));
+    nr_process++;
+
+    wakeup_proc(proc);
+
+    ret = proc->pid;
+
+fork_out:
+    return ret;
+
+bad_fork_cleanup_kstack:
+    put_kstack(proc);
+bad_fork_cleanup_proc:
+    kfree(proc);
+    goto fork_out;
+}
+
+void
+cpu_idle(void) {
+    while (1) {
+        if (current->need_resched) {
+            schedule();
+        }
+    }
+}
+
+void
+proc_run(struct proc_struct *proc) {
+    if (proc != current) {
+        bool intr_flag;
+        struct proc_struct *prev = current, *next = proc;
+
+        local_intr_save(intr_flag);
+        {
+            current = proc;
+            // Sv39: mode 在 satp[63:60]，ppn 在 satp[43:0]
+            write_csr(satp, ((uint64_t)SATP_MODE_SV39 << 60) |
+                            (next->pgdir >> RISCV_PGSHIFT));
+            flush_tlb();
+            switch_to(&(prev->context), &(next->context));
+        }
+        local_intr_restore(intr_flag);
+    }
+}
 //LAB4 function3 YOUR CODE
