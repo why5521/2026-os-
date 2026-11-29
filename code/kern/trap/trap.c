@@ -167,6 +167,15 @@ void exception_handler(struct trapframe *tf) {
             cprintf("Breakpoint at 0x%08x\n", tf->epc);
             tf->epc += inst_len(tf->epc);
             break;
+        case CAUSE_USER_ECALL:
+            tf->epc += inst_len(tf->epc);
+            if(tf->gpr.a0>=NUM_SYSCALLS){
+                cprintf("Unknown syscall: %d\n", (int)tf->gpr.a0);
+                tf->gpr.a0 = -1;
+            } else {
+                tf->gpr.a0 = syscalls[tf->gpr.a0](tf->gpr);
+            }
+            break;
         default:
             // 未要求具体处理的异常，输出完整 trapframe 兜底
             print_trapframe(tf);
