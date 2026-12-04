@@ -5,6 +5,17 @@
 #include <stdio.h>
 #include <pmm.h>
 #include <assert.h>
+#include <error.h>
+
+static int sys_exit(uint64_t arg[]);
+static int sys_fork(uint64_t arg[]);
+static int sys_wait(uint64_t arg[]);
+static int sys_exec(uint64_t arg[]);
+static int sys_yield(uint64_t arg[]);
+static int sys_kill(uint64_t arg[]);
+static int sys_getpid(uint64_t arg[]);
+static int sys_putc(uint64_t arg[]);
+static int sys_pgdir(uint64_t arg[]);
 
 
 static int (*syscalls[])(uint64_t arg[]) = {
@@ -22,35 +33,92 @@ static int (*syscalls[])(uint64_t arg[]) = {
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))
 
 //lab5 function1 YOUR CODE
-static int sys_exit(uint64_t arg[]){
-    if(current->pid==0){
-        panic("idleproc exit!!\n");
-    }
-    return do_exit(arg[11]);
+/* sys_exit - 退出当前进程 */
+static int
+sys_exit(uint64_t arg[]) {
+    int error_code = (int)arg[0];
+    return do_exit(error_code);
 }
-static int sys_fork(uint64_t arg[]){
-    return do_fork(0, 0, current->tf);
+
+/* sys_fork - 复制当前进程（父进程返回子进程 pid，子进程返回 0） */
+static int
+sys_fork(uint64_t arg[]) {
+    struct trapframe *tf = current->tf;
+    uintptr_t stack = tf->gpr.sp;
+    return do_fork(0, stack, tf);
 }
-static int sys_wait(uint64_t arg[]){
-    return do_wait((int)arg[11], (int *)arg[12]);
+
+/* sys_wait - 等待子进程退出，并取回其退出码 */
+static int
+sys_wait(uint64_t arg[]) {
+    int pid = (int)arg[0];
+    int *store = (int *)arg[1];
+    return do_wait(pid, store);
 }
-static int sys_exec(uint64_t arg[]){
-    return do_execve(arg[11], (char **)arg[12]);
-}   
-static int sys_yield(uint64_t arg[]){
+
+/* sys_exec - 用新的用户程序替换当前进程的地址空间并进入用户态 */
+static int
+sys_exec(uint64_t arg[]) {
+    const char *name = (const char *)arg[0];
+    size_t len = (size_t)arg[1];
+    unsigned char *binary = (unsigned char *)arg[2];
+    size_t size = (size_t)arg[3];
+    return do_execve(name, len, binary, size);
+}
+
+/* sys_yield - 主动让出 CPU */
+static int
+sys_yield(uint64_t arg[]) {
     return do_yield();
-}  
-static int sys_kill(uint64_t arg[]){
-    return do_kill(arg[11]);
-}   
-static int sys_getpid(uint64_t arg[]){
+}
+
+/* sys_kill - 终止指定进程 */
+static int
+sys_kill(uint64_t arg[]) {
+    int pid = (int)arg[0];
+    return do_kill(pid);
+}
+
+/* sys_getpid - 返回当前进程 pid */
+static int
+sys_getpid(uint64_t arg[]) {
     return current->pid;
-}   
-static int sys_putc(uint64_t arg[]){
-    char ch = (char)arg[11];
-    cons_putc(ch);
+}
+
+/* sys_putc - 向控制台输出一个字符 */
+static int
+sys_putc(uint64_t arg[]) {
+    int c = (int)arg[0];
+    cputchar(c);
     return 0;
-}  
-static int sys_pgdir(uint64_t arg[]){
-    return (int)current->pgdir;
-} 
+}
+
+/* sys_pgdir - 打印当前进程页表信息 */
+static int
+sys_pgdir(uint64_t arg[]) {
+    print_pgdir();
+    return 0;
+}
+
+/*
+ * syscall - 系统调用分发入口。
+ * 用户态约定：a0 = 系统调用号，a1~a5 = 参数，返回值写回 a0。
+ */
+void
+syscall(void) {
+    struct trapframe *tf = current->tf;
+    uint64_t arg[5];
+    int num = tf->gpr.a0;
+
+    if (num >= 0 && num < NUM_SYSCALLS && syscalls[num] != NULL) {
+        arg[0] = tf->gpr.a1;
+        arg[1] = tf->gpr.a2;
+        arg[2] = tf->gpr.a3;
+        arg[3] = tf->gpr.a4;
+        arg[4] = tf->gpr.a5;
+        tf->gpr.a0 = syscalls[num](arg);
+    } else {
+        /* 非法系统调用号：返回错误码，而不是让内核崩溃 */
+        tf->gpr.a0 = -E_INVAL;
+    }
+}

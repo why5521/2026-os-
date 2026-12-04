@@ -23,35 +23,55 @@ void wakeup_proc(struct proc_struct *proc)
     local_intr_restore(intr_flag);
 }
 
-void
-schedule(void) {
+// find_next_runnable - 从当前进程之后开始环形查找下一个就绪进程
+// 当前进程是 idleproc 时从链表头开始找，保证其他进程机会均等
+static struct proc_struct *
+find_next_runnable(void)
+{
+    list_entry_t *start = (current == idleproc) ? &proc_list : &(current->list_link);
+    list_entry_t *le = start;
+
+    while (1)
+    {
+        le = list_next(le);
+        if (le == start)
+        {
+            break;
+        }
+        if (le == &proc_list)
+        {
+            continue;
+        }
+        struct proc_struct *proc = le2proc(le, list_link);
+        if (proc != idleproc && proc->state == PROC_RUNNABLE)
+        {
+            return proc;
+        }
+    }
+    return NULL;
+}
+
+// schedule - 选择下一个就绪进程并通过 proc_run 完成切换
+void schedule(void)
+{
     bool intr_flag;
-    list_entry_t *le, *last;
     struct proc_struct *next = NULL;
 
     local_intr_save(intr_flag);
     {
         current->need_resched = 0;
-        last = (current == idleproc) ? &proc_list : &(current->list_link);
-        le = last;
-        do {
-            if ((le = list_next(le)) != &proc_list) {
-                next = le2proc(le, list_link);
-                if (next->state == PROC_RUNNABLE) {
-                    break;
-                }
-            }
-        } while (le != last);
 
-        if (next == NULL || next->state != PROC_RUNNABLE) {
+        next = find_next_runnable();
+        if (next == NULL)
+        {
+            /* 没有其他就绪进程时退回 idleproc */
             next = idleproc;
         }
-        next->runs++;
 
-        if (next != current) {
+        if (next != current)
+        {
             proc_run(next);
         }
     }
     local_intr_restore(intr_flag);
 }
-//lab4 请补充你在lab4中的代码

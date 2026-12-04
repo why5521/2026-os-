@@ -202,7 +202,33 @@ out:
     return ret;
 }
 
-//lab5 function3 YOUR CODE 
+//lab5 function3 YOUR CODE
+/*
+ * dup_mmap - 把 from 的虚拟内存区间复制到 to。
+ * 复制 vma 描述的同时调用 copy_range 复制实际页内容。
+ */
+int dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    assert(to != NULL && from != NULL);
+    list_entry_t *list = &(from->mmap_list), *le = list;
+    while ((le = list_next(le)) != list)
+    {
+        struct vma_struct *vma = le2vma(le, list_link);
+        struct vma_struct *nvma = vma_create(vma->vm_start, vma->vm_end, vma->vm_flags);
+        if (nvma == NULL)
+        {
+            return -E_NO_MEM;
+        }
+        insert_vma_struct(to, nvma);
+
+        bool share = 0;
+        if (copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, share) != 0)
+        {
+            return -E_NO_MEM;
+        }
+    }
+    return 0;
+}
 
 
 
@@ -216,10 +242,35 @@ void exit_mmap(struct mm_struct *mm)
         struct vma_struct *vma = le2vma(le, list_link);
         unmap_range(pgdir, vma->vm_start, vma->vm_end);
     }
-    while ((le = list_next(le)) != list)
+
+    /*
+     * 再统一回收页表本身。
+     * 骨架里的 exit_range 按单个 vma 处理时，可能过早释放共享的
+     * 一级页目录，使同一目录下其他区间的页表变成孤儿（内存泄漏）。
+     * 这里直接遍历用户地址空间对应的页表项，确保全部释放。
+     */
+    for (size_t i1 = 0; i1 <= PDX1(USERTOP); i1++)
     {
-        struct vma_struct *vma = le2vma(le, list_link);
-        exit_range(pgdir, vma->vm_start, vma->vm_end);
+        pde_t e1 = pgdir[i1];
+        /* 跳过无效项与 1GB 大页（大页属于内核引导页表，不能释放） */
+        if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+        {
+            continue;
+        }
+        pde_t *pd0 = (pde_t *)KADDR(PDE_ADDR(e1));
+        for (size_t i0 = 0; i0 < NPTEENTRY; i0++)
+        {
+            pde_t e0 = pd0[i0];
+            if (!(e0 & PTE_V) || (e0 & (PTE_R | PTE_W | PTE_X)))
+            {
+                continue;
+            }
+            /* 叶子页已由 unmap_range 释放，这里只需回收页表页 */
+            free_page(pde2page(e0));
+            pd0[i0] = 0;
+        }
+        free_page(pde2page(e1));
+        pgdir[i1] = 0;
     }
 }
 

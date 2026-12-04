@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sync.h>
 #include <vmm.h>
+#include <proc.h>
 #include <riscv.h>
 
 // virtual address of physical page array
@@ -87,13 +88,20 @@ size_t nr_free_pages(void)
     return ret;
 }
 
-static void page_init(void) {
+//lab2 请补充你在lab2中的代码
+/*
+ * page_init - 根据设备树给出的物理内存信息建立页描述符数组，
+ * 并把内核镜像与描述符数组之外的空闲物理页交给当前 pmm_manager 管理。
+ */
+static void page_init(void)
+{
     uint64_t mem_base = get_memory_base();
     uint64_t mem_size = get_memory_size();
     uint64_t mem_end;
 
     /* 设备树信息无效时终止初始化 */
-    if (mem_base == 0 || mem_size == 0) {
+    if (mem_base == 0 || mem_size == 0)
+    {
         panic("page_init: invalid physical memory information");
     }
 
@@ -103,7 +111,8 @@ static void page_init(void) {
     /* npage 是可管理物理页号的上界，nbase 是 DRAM 起始页号 */
     mem_end = mem_base + mem_size;
     npage = PPN(mem_end);
-    if (npage <= nbase) {
+    if (npage <= nbase)
+    {
         panic("page_init: physical memory range too small");
     }
 
@@ -113,7 +122,8 @@ static void page_init(void) {
     pages = (struct Page *)ROUNDUP(end_va, PGSIZE);
 
     /* 先把所有描述符都置为保留状态，避免未完成布局的页面被分配 */
-    for (size_t i = 0; i < npage - nbase; i++) {
+    for (size_t i = 0; i < npage - nbase; i++)
+    {
         pages[i].ref = 0;
         pages[i].flags = 0;
         pages[i].property = 0;
@@ -133,18 +143,13 @@ static void page_init(void) {
     /* 设备树报告的内存末端向下按页对齐，去掉不完整的尾页 */
     uintptr_t free_end_pa = ROUNDDOWN(mem_end, PGSIZE);
 
-    if (free_start_pa < free_end_pa) {
+    if (free_start_pa < free_end_pa)
+    {
         struct Page *base = pa2page(free_start_pa);
         size_t n = (free_end_pa - free_start_pa) / PGSIZE;
         init_memmap(base, n);
     }
 }
-
-static void enable_paging(void)
-{
-    write_csr(satp, 0x8000000000000000 | (boot_pgdir_pa >> RISCV_PGSHIFT));
-}
-//lab2 请补充你在lab2中的代码
 
 // boot_map_segment - setup&enable the paging mechanism
 // parameters
@@ -240,7 +245,8 @@ pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
         set_page_ref(page, 1);
         uintptr_t pa = page2pa(page);
         memset(KADDR(pa), 0, PGSIZE);
-        *pdep1 = pte_create(page2ppn(page), PTE_U | PTE_V);
+        /* 非叶子页表项只置 V；U 位由 page_insert 按叶子权限向上传播 */
+        *pdep1 = pte_create(page2ppn(page), PTE_V);
     }
 
     pde_t *pdep0 = &((pde_t *)KADDR(PDE_ADDR(*pdep1)))[PDX0(la)];
@@ -254,7 +260,7 @@ pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
         set_page_ref(page, 1);
         uintptr_t pa = page2pa(page);
         memset(KADDR(pa), 0, PGSIZE);
-        *pdep0 = pte_create(page2ppn(page), PTE_U | PTE_V);
+        *pdep0 = pte_create(page2ppn(page), PTE_V);
     }
     return &((pte_t *)KADDR(PDE_ADDR(*pdep0)))[PTX(la)];
 }
@@ -375,43 +381,110 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE 
+//lab5 function3 YOUR CODE
+/*
+ * copy_range - 把 from 页表中 [start, end) 范围内已映射页面复制到 to 页表。
+ * 每个有效页都分配一个新物理页并复制内容，子进程因此拥有独立的地址空间。
+ */
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
 
-
-//lab4 请补充你在lab4中的代码
-int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm){
-    pte_t *ptep = get_pte(pgdir, la, 1);
-    if (ptep == NULL) {
-        return -E_NO_MEM;
-    }
-    page_ref_inc(page);
-    if (*ptep & PTE_V) {
-        struct Page *old_page = pte2page(*ptep);
-        if (old_page == page) {
-            page_ref_dec(page);
-        } else {
-            page_remove(pgdir, la);
+    do
+    {
+        pte_t *ptep = get_pte(from, start, 0), *nptep;
+        if (ptep == NULL)
+        {
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
         }
-    }
-    *ptep = pte_create(page2ppn(page), PTE_V | perm);
-    tlb_invalidate(pgdir, la);
+        /* 只有有效的用户页才需要复制 */
+        if (*ptep & PTE_V)
+        {
+            if ((nptep = get_pte(to, start, 1)) == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            uint32_t perm = (*ptep & PTE_USER);
+            struct Page *page = pte2page(*ptep);
+            struct Page *npage = alloc_page();
+            assert(npage != NULL);
+            memcpy(page2kva(npage), page2kva(page), PGSIZE);
+            int ret = page_insert(to, npage, start, perm);
+            assert(ret == 0);
+            /* U 位只保留在叶子页表项上 */
+            clear_parent_pte_u(to, start);
+        }
+        start += PGSIZE;
+    } while (start != 0 && start < end);
     return 0;
 }
 
 
-void page_remove(pde_t *pgdir, uintptr_t la){
-    
-    pte_t *ptep = get_pte(pgdir, la, 0);
-    if (ptep == NULL || !(*ptep & PTE_V)) {
-        return;
+//lab4 请补充你在lab4中的代码
+// page_insert - build the map of phy addr of page with linear addr la
+// paramemters:
+//  pgdir: the kernel virtual base address of PDT
+//  page:  the Page which need to map
+//  la:    the linear address need to map
+//  perm:  the permission of this Page which is setted in related pte
+// return value: always 0
+// note: PT is changed, so the TLB need to be invalidate
+int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
+{
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL)
+    {
+        return -E_NO_MEM;
     }
-    struct Page *page = pte2page(*ptep);
-    set_page_ref(page, page_ref(page) - 1);
-    if (page_ref(page) == 0) {
-        free_page(page);
+    page_ref_inc(page);
+    if (*ptep & PTE_V)
+    {
+        struct Page *p = pte2page(*ptep);
+        if (p == page)
+        {
+            /* 同一物理页重复映射到同一地址，只需更新权限 */
+            page_ref_dec(page);
+        }
+        else
+        {
+            /* 该地址原来映射到其他物理页，先撤销旧映射 */
+            page_remove(pgdir, la);
+        }
     }
-    *ptep = 0;
+    /* PTE_A/PTE_D 由硬件访问时置位；这里显式置位，避免 QEMU 在未开启
+     * Svadu 时因 A/D 位为 0 触发缺页异常 */
+    *ptep = pte_create(page2ppn(page), PTE_V | perm | PTE_A | PTE_D);
+    /* 叶子项带 U 时，各级父页表项也应带 U，用户态才能正常访问 */
+    if (perm & PTE_U)
+    {
+        pgdir[PDX1(la)] |= PTE_U;
+        pte_t *pdep0 = &((pte_t *)KADDR(PDE_ADDR(pgdir[PDX1(la)])))[PDX0(la)];
+        *pdep0 |= PTE_U;
+    }
     tlb_invalidate(pgdir, la);
+    return 0;
+}
+
+// page_remove - free the page which mapped by linear addr la
+// paramemters:
+//  pgdir: the kernel virtual base address of PDT
+//  la:    the linear address need to unmap
+// note: PT is changed, so the TLB need to be invalidate
+void page_remove(pde_t *pgdir, uintptr_t la)
+{
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep != NULL && (*ptep & PTE_V))
+    {
+        struct Page *page = pte2page(*ptep);
+        *ptep = 0;
+        if (page_ref_dec(page) == 0)
+        {
+            free_page(page);
+        }
+        tlb_invalidate(pgdir, la);
+    }
 }
 
 
@@ -611,4 +684,74 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+// clear_parent_pte_u - 清除非叶子页表项的 U 位
+void clear_parent_pte_u(pde_t *pgdir, uintptr_t la)
+{
+    if (!(pgdir[PDX1(la)] & PTE_V))
+    {
+        return;
+    }
+    pgdir[PDX1(la)] &= ~PTE_U;
+    pde_t *pd0 = &((pde_t *)KADDR(PDE_ADDR(pgdir[PDX1(la)])))[PDX0(la)];
+    *pd0 &= ~PTE_U;
+}
+
+// print_pgdir - 打印当前页表中的有效映射，供 SYS_pgdir 使用
+void print_pgdir(void)
+{
+    cprintf("-------------------- BEGIN --------------------\n");
+
+    pde_t *pgdir = boot_pgdir_va;
+    if (current != NULL && current->mm != NULL)
+    {
+        pgdir = current->mm->pgdir;
+    }
+
+    /* 只遍历用户地址空间可覆盖的前两级表 */
+    size_t max_d1 = PDX1(USERTOP) + 1;
+    for (size_t i1 = 0; i1 < max_d1; i1++)
+    {
+        pde_t pde1 = pgdir[i1];
+        /* 跳过无效项与 1GB 大页（非叶子项不带 R/W/X） */
+        if (!(pde1 & PTE_V) || (pde1 & (PTE_R | PTE_W | PTE_X)))
+        {
+            continue;
+        }
+        pde_t *pd0 = (pde_t *)KADDR(PDE_ADDR(pde1));
+        for (size_t i0 = 0; i0 < NPTEENTRY; i0++)
+        {
+            pde_t pde0 = pd0[i0];
+            if (!(pde0 & PTE_V))
+            {
+                continue;
+            }
+            if (pde0 & (PTE_R | PTE_W | PTE_X))
+            {
+                /* 2MB 大页：直接输出 */
+                cprintf("  va 0x%016lx -> pa 0x%016lx (2M)\n",
+                        PGADDR(i1, i0, 0, 0), PDE_ADDR(pde0));
+                continue;
+            }
+            pte_t *pt = (pte_t *)KADDR(PDE_ADDR(pde0));
+            for (size_t i = 0; i < NPTEENTRY; i++)
+            {
+                pte_t pte = pt[i];
+                if (!(pte & PTE_V))
+                {
+                    continue;
+                }
+                uintptr_t la = PGADDR(i1, i0, i, 0);
+                cprintf("  va 0x%016lx -> pa 0x%016lx %s%s%s%s\n",
+                        la, PTE_ADDR(pte),
+                        (pte & PTE_U) ? "u" : "-",
+                        (pte & PTE_R) ? "r" : "-",
+                        (pte & PTE_W) ? "w" : "-",
+                        (pte & PTE_X) ? "x" : "-");
+            }
+        }
+    }
+
+    cprintf("-------------------- END --------------------\n");
 }

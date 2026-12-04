@@ -31,6 +31,10 @@ HOSTCC		:= gcc
 HOSTCFLAGS	:= -Wall -O2
 
 GDB		:= $(GCCPREFIX)gdb
+# 本机若没有 riscv64-unknown-elf-gdb，退回 gdb-multiarch（可自动识别 riscv 目标）
+ifeq ($(shell command -v $(GDB) 2>/dev/null),)
+GDB		:= gdb-multiarch
+endif
 
 CC		:= $(GCCPREFIX)gcc
 CFLAGS  := -mcmodel=medany -O2 -std=gnu99 -Wno-unused
@@ -110,6 +114,9 @@ USRCDIR		+= user
 ULIBDIR		+= user/libs
 
 UCFLAGS		+= $(addprefix -I,$(UINCLUDE))
+# 用户程序用 -O0：GCC 13+ 会把 "1/0" 这类未定义行为在编译期折叠，
+# 而实验预期（divzero 输出 -1）依赖运行时真正执行 div 指令
+UCFLAGS		+= -O0
 USER_BINS	:=
 
 $(call add_files_cc,$(call listf_cc,$(ULIBDIR)),ulibs,$(UCFLAGS))
@@ -215,26 +222,50 @@ QEMUOPTS = -hda $(UCOREIMG) -drive file=$(SWAPIMG),media=disk,cache=writeback
 
 .PHONY: qemu spike
 qemu: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
-#	$(V)$(QEMU) -kernel $(UCOREIMG) -nographic
 	$(V)$(QEMU) \
 		-machine virt \
 		-nographic \
 		-bios default \
-		-device loader,file=$(UCOREIMG),addr=0x80200000
+		-kernel $(UCOREIMG)
 
 debug: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 	$(V)$(QEMU) \
 		-machine virt \
 		-nographic \
 		-bios default \
-		-device loader,file=$(UCOREIMG),addr=0x80200000\
+		-kernel $(UCOREIMG) \
 		-s -S
 
 gdb:
-	riscv64-unknown-elf-gdb \
+	$(GDB) \
     -ex 'file bin/kernel' \
     -ex 'set arch riscv:rv64' \
     -ex 'target remote localhost:1234'
+
+# 调试用户态 -> 内核态 -> 用户态 的完整系统调用流程（分支任务）
+# 用法：终端1 `make debug`，终端2 `make gdb-user`（可加 PROG=xxx 选择用户程序）
+PROG ?= exit
+
+gdb-user:
+	$(GDB) \
+    -ex 'file bin/kernel' \
+    -ex 'set arch riscv:rv64' \
+    -ex 'target remote localhost:1234' \
+    -ex 'add-symbol-file obj/__user_$(PROG).out' \
+    -ex 'break user/libs/syscall.c:19' \
+    -ex 'break __alltraps' \
+    -ex 'break __trapret' \
+    -ex 'continue'
+
+# 附加到 qemu 进程本身（需要 qemu 带调试符号，否则只能看到地址）
+gdb-qemu:
+	@pid=`pgrep -f qemu-system-riscv64 | head -1`; \
+	if [ -z "$$pid" ]; then \
+		echo "请先在另一个终端运行 make debug"; exit 1; \
+	fi; \
+	echo "attach qemu pid=$$pid"; \
+	echo "提示: 若报 Could not attach，请用 sudo $(GDB) -p $$pid"; \
+	$(GDB) -p $$pid
 
 spike: $(UCOREIMG)
 	$(V)$(SPIKE) $(UCOREIMG)

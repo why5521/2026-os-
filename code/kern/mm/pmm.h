@@ -49,6 +49,11 @@ void unmap_range(pde_t *pgdir, uintptr_t start, uintptr_t end);
 void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end);
 int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share);
 
+/* 清除 la 对应页表路径上非叶子页表项的 U 位：
+ * RISC-V 的 U 位只应出现在叶子页表项中，非叶子项置 U=1 会导致
+ * QEMU 等实现把整条翻译判为不可访问。 */
+void clear_parent_pte_u(pde_t *pgdir, uintptr_t la);
+
 void print_pgdir(void);
 
 /* *

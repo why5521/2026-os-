@@ -12,4 +12,7 @@ void kfree(void *objp);
 
 size_t kallocated(void);
 
+/* slob 分配器当前占用的物理页数 */
+size_t kalloc_pages(void);
+
 #endif /* !__KERN_MM_KMALLOC_H__ */

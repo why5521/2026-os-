@@ -77,20 +77,31 @@ static slob_t arena = {.next = &arena, .units = 1};
 static slob_t *slobfree = &arena;
 static bigblock_t *bigblocks;
 
+static size_t slob_pages = 0;
+
 static void *__slob_get_free_pages(gfp_t gfp, int order)
 {
 	struct Page *page = alloc_pages(1 << order);
 	if (!page)
 		return NULL;
+	slob_pages += 1 << order;
 	return page2kva(page);
 }
 
-#define __slob_get_free_page(gfp) __slob_get_free_pages(gfp, 0)
+/* slob 内部占用的物理页数（用于内存一致性检查） */
+size_t
+kalloc_pages(void)
+{
+	return slob_pages;
+}
 
 static inline void __slob_free_pages(unsigned long kva, int order)
 {
-	free_pages(kva2page(kva), 1 << order);
+        free_pages(kva2page((void *)kva), 1 << order);
+        slob_pages -= 1 << order;
 }
+
+#define __slob_get_free_page(gfp) __slob_get_free_pages(gfp, 0)
 
 static void slob_free(void *b, int size);
 

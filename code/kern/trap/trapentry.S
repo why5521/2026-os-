@@ -65,15 +65,22 @@ _save_context:
     STORE s4, 35*REGBYTES(sp)
     .endm
 
-     .macro RESTORE_ALL
+    .macro RESTORE_ALL
 
-    # restore sstatus and sepc first (s1/s2 are used as scratch before reload)
+    #lab3：填写你在lab3中实现的代码，并进行修改补充
+    # 先恢复 sstatus/sepc（sret 依赖它们）
     LOAD s1, 32*REGBYTES(sp)
-    LOAD s2, 33*REGBYTES(sp)
     csrw sstatus, s1
+    LOAD s2, 33*REGBYTES(sp)
     csrw sepc, s2
 
-    # restore x registers except x2 (sp)
+    # 若返回用户态（SPP=0），需把内核栈顶重新写入 sscratch，
+    # 这样下一次从用户态陷入时 SAVE_ALL 才能找到内核栈
+    andi s1, s1, SSTATUS_SPP
+    bnez s1, 1f
+    addi s1, sp, 36*REGBYTES
+    csrw sscratch, s1
+1:
     LOAD x1, 1*REGBYTES(sp)
     LOAD x3, 3*REGBYTES(sp)
     LOAD x4, 4*REGBYTES(sp)
@@ -105,16 +112,18 @@ _save_context:
     LOAD x30, 30*REGBYTES(sp)
     LOAD x31, 31*REGBYTES(sp)
 
-    # restore sp last, from the trapframe's sp field
-    LOAD x2, 2*REGBYTES(sp)
+    # sp 必须最后恢复：恢复后就不能再通过 sp 访问 trapframe
+    LOAD sp, 2*REGBYTES(sp)
     .endm
 
     .globl __alltraps
 __alltraps:
     SAVE_ALL
-    move a0,sp
-    jal trap
+
     #lab3:填写你在lab3中实现的代码
+    # 把当前 Trap frame 作为第一个参数传给 trap(struct trapframe *)
+    mv a0, sp
+    call trap
     # sp should be the same as before "jal trap"
 
     .globl __trapret
