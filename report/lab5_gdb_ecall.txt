@@ -1,0 +1,149 @@
+# lab5 分支任务：gdb 调试系统调用（ecall / sret）
+
+## 调试命令
+```
+set pagination off
+target remote localhost:1234
+add-symbol-file obj/__user_exit.out
+break user/libs/syscall.c:19
+continue
+si
+si
+si
+si
+si
+si
+printf "\n=== [U态] 即将执行 ecall ===\n"
+x/2i $pc
+delete 1
+break __alltraps
+continue
+printf "\n=== [S态] 陷阱入口 __alltraps ===\n"
+info registers pc
+break kern/syscall/syscall.c:114
+continue
+printf "\n=== [S态] syscall 分发 ===\n"
+p current->pid
+p/x current->tf->cause
+p/x current->tf->gpr.a0
+delete 2
+delete 3
+break __trapret
+continue
+printf "\n=== [返回U态] __trapret 的 sret 前 ===\n"
+x/2i $pc
+info registers pc
+```
+
+## 调试输出
+```
+0x0000000000001000 in ?? ()
+add symbol table from file "obj/__user_exit.out"
+Breakpoint 1 at 0x8001c8: file user/libs/syscall.c, line 19.
+
+Breakpoint 1, syscall (num=30) at user/libs/syscall.c:19
+19	    asm volatile (
+0x00000000008001cc	19	    asm volatile (
+0x00000000008001d0	19	    asm volatile (
+0x00000000008001d4	19	    asm volatile (
+0x00000000008001d8	19	    asm volatile (
+0x00000000008001dc	19	    asm volatile (
+0x00000000008001e0	19	    asm volatile (
+
+=== [U态] 即将执行 ecall ===
+=> 0x8001e0 <syscall+132>:	ecall
+   0x8001e4 <syscall+136>:	sd	a0,-76(s0)
+Breakpoint 2 at 0xffffffffc0200ec0: file kern/trap/trapentry.S, line 121.
+
+Breakpoint 2, __alltraps () at kern/trap/trapentry.S:121
+121	    SAVE_ALL
+
+=== [S态] 陷阱入口 __alltraps ===
+pc             0xffffffffc0200ec0	0xffffffffc0200ec0 <__alltraps>
+Breakpoint 3 at 0xffffffffc02051ea: file kern/syscall/syscall.c, line 114.
+
+Breakpoint 3, syscall () at kern/syscall/syscall.c:114
+114	        arg[0] = tf->gpr.a1;
+
+=== [S态] syscall 分发 ===
+$1 = 2
+$2 = 0x8
+$3 = 0x1e
+Breakpoint 4 at 0xffffffffc0200f30: file kern/trap/trapentry.S, line 131.
+
+Breakpoint 4, __trapret () at kern/trap/trapentry.S:131
+131	    RESTORE_ALL
+
+=== [返回U态] __trapret 的 sret 前 ===
+=> 0xffffffffc0200f30 <__trapret>:	ld	s1,256(sp)
+   0xffffffffc0200f32 <__trapret+2>:	csrw	sstatus,s1
+pc             0xffffffffc0200f30	0xffffffffc0200f30 <__trapret>
+[Inferior 1 (process 1) detached]
+```
+
+---
+
+## 复现步骤（内核侧，已可用）
+
+```bash
+# 终端 1
+make debug
+
+# 终端 2
+make gdb-user            # 默认调试 obj/__user_exit.out
+# 或 make gdb-user PROG=hello
+```
+
+`gdb-user` 会自动完成：
+`file bin/kernel` → `target remote` → `add-symbol-file obj/__user_$(PROG).out`
+→ 在 `user/libs/syscall.c:19`、`__alltraps`、`__trapret` 下断点。
+
+常用观察命令：
+```
+x/6i $pc                 # 看 ecall 前后的汇编
+p current->pid
+p/x current->tf->cause   # 0x8 = CAUSE_USER_ECALL
+p/x current->tf->gpr.a0  # 系统调用号
+p/x current->tf->epc
+```
+
+## 第二个 gdb（附加到 qemu 进程）
+
+指导书的“双重 gdb”要把 gdb attach 到 **qemu 进程本身**，才能在
+`riscv_cpu_do_interrupt` / 指令翻译（TCG）里下断点。
+
+本机 `/usr/bin/qemu-system-riscv64` 是 stripped 的（无 build-id 调试文件），
+所以现在 attach 只能看到地址。补齐调试符号二选一：
+
+### 方案 A：安装 dbgsym（需要 sudo + 网络）
+```bash
+sudo apt-get install -y ubuntu-dbgsym-keyring
+echo "deb http://ddebs.ubuntu.com $(lsb_release -cs) main restricted universe multiverse" | sudo tee /etc/apt/sources.list.d/ddebs.list
+echo "deb http://ddebs.ubuntu.com $(lsb_release -cs)-updates main restricted universe multiverse" | sudo tee -a /etc/apt/sources.list.d/ddebs.list
+sudo apt-get update
+sudo apt-get install -y qemu-system-riscv64-dbgsym
+```
+
+### 方案 B：自编带调试信息的 qemu
+```bash
+./configure --target-list=riscv64-softmmu --enable-debug
+make -j$(nproc)
+```
+
+之后：
+```bash
+make debug        # 终端1
+make gdb-user     # 终端2（内核侧 gdb）
+make gdb-qemu     # 终端3（attach qemu；必要时 sudo）
+(gdb) b riscv_cpu_do_interrupt
+(gdb) b helper_sret
+```
+
+## 没有 qemu 符号时的替代观察
+
+```bash
+qemu-system-riscv64 -machine virt -nographic -bios default \
+    -kernel bin/ucore.img -d int -D /tmp/int.log
+```
+日志中可见 `desc=user_ecall`、`cause=0x8`、`epc=...`，可印证
+`ecall → 陷入 S 态 → 处理 → sret` 的硬件行为。
