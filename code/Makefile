@@ -242,31 +242,6 @@ gdb:
     -ex 'set arch riscv:rv64' \
     -ex 'target remote localhost:1234'
 
-# 调试用户态 -> 内核态 -> 用户态 的完整系统调用流程（分支任务）
-# 用法：终端1 `make debug`，终端2 `make gdb-user`（可加 PROG=xxx 选择用户程序）
-PROG ?= exit
-
-gdb-user:
-	$(GDB) \
-    -ex 'file bin/kernel' \
-    -ex 'set arch riscv:rv64' \
-    -ex 'target remote localhost:1234' \
-    -ex 'add-symbol-file obj/__user_$(PROG).out' \
-    -ex 'break user/libs/syscall.c:19' \
-    -ex 'break __alltraps' \
-    -ex 'break __trapret' \
-    -ex 'continue'
-
-# 附加到 qemu 进程本身（需要 qemu 带调试符号，否则只能看到地址）
-gdb-qemu:
-	@pid=`pgrep -f qemu-system-riscv64 | head -1`; \
-	if [ -z "$$pid" ]; then \
-		echo "请先在另一个终端运行 make debug"; exit 1; \
-	fi; \
-	echo "attach qemu pid=$$pid"; \
-	echo "提示: 若报 Could not attach，请用 sudo $(GDB) -p $$pid"; \
-	$(GDB) -p $$pid
-
 spike: $(UCOREIMG)
 	$(V)$(SPIKE) $(UCOREIMG)
 

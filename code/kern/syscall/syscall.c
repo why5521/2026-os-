@@ -32,7 +32,7 @@ static int (*syscalls[])(uint64_t arg[]) = {
 
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))
 
-//lab5 function1 YOUR CODE
+//lab5 function1 2412114
 /* sys_exit - 退出当前进程 */
 static int
 sys_exit(uint64_t arg[]) {

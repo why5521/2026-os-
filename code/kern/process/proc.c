@@ -83,7 +83,7 @@ void forkrets(struct trapframe *tf);
 void switch_to(struct context *from, struct context *to);
 
 //lab4 请补充你在lab4中的代码
-//lab5 function2 YOUR CODE update alloc_proc
+//lab5 function2 2412114 update alloc_proc
 // alloc_proc - 分配一个 proc_struct 并初始化其所有字段
 static struct proc_struct *
 alloc_proc(void) {
@@ -250,7 +250,7 @@ find_proc(int pid)
     return NULL;
 }
 
-//lab5 function2 YOUR CODE update kernel_thread
+//lab5 function2 2412114 update kernel_thread
 // kernel_thread - 用给定函数和参数创建一个内核线程
 int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags) {
     struct trapframe tf;
@@ -315,7 +315,7 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-//lab5 function3 YOUR CODE update copy_mm
+//lab5 function3 2412114 update copy_mm
 /*
  * copy_mm - 为子进程准备地址空间。
  * 克隆内核线程时 current->mm 为 NULL，子进程同样没有用户地址空间；
@@ -371,7 +371,7 @@ bad_mm:
 }
 
 
-//lab5 function2 YOUR CODE
+//lab5 function2 2412114
 // copy_thread - 在新进程内核栈上构造中断帧和上下文
 static void
 copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf) {
@@ -391,7 +391,7 @@ copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf) {
 }
 
 
-//lab5 function3 YOUR CODE
+//lab5 function3 2412114
 // do_fork - 创建新进程/线程的公共流程
 int
 do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf) {
@@ -440,7 +440,7 @@ bad_fork_cleanup_proc:
 }
 
 
-//lab5 function4 YOUR CODE
+//lab5 function4 2412114
 /* 切换到内核页表（参数为页表物理地址） */
 static inline void
 lcr3(uintptr_t pa) {
@@ -553,7 +553,7 @@ int do_kill(int pid) {
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
-//lab5 function2 YOUR CODE
+//lab5 function2 2412114
 /* 两级宏：保证 TEST 这样的宏先展开再转成字符串 */
 #define __ucore_stringify(s) #s
 #define ucore_stringify(s) __ucore_stringify(s)
