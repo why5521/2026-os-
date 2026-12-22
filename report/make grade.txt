@@ -1,0 +1,8 @@
+zyk7@LAPTOP-AOPHDO6L:~/lab6/lab6_new/code$ make grade
+lab6 injection complete
+priority:                (3.3s)
+  -check result:                               -RR Scheduler:                             OK
+  -Stride Scheduler:                         OK
+OK
+  -check output:                             OK
+Total Score: 60/60
