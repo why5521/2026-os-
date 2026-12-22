@@ -52,7 +52,7 @@ void sched_init(void)
 {
     list_init(&timer_list);
 
-    sched_class = &default_sched_class;
+    sched_class = &stride_sched_class;
 
     rq = &__rq;
     rq->max_time_slice = MAX_TIME_SLICE;
@@ -84,35 +84,7 @@ void wakeup_proc(struct proc_struct *proc)
     local_intr_restore(intr_flag);
 }
 
-// find_next_runnable - 从当前进程之后开始环形查找下一个就绪进程
-// 当前进程是 idleproc 时从链表头开始找，保证其他进程机会均等
-static struct proc_struct *
-find_next_runnable(void)
-{
-    list_entry_t *start = (current == idleproc) ? &proc_list : &(current->list_link);
-    list_entry_t *le = start;
-
-    while (1)
-    {
-        le = list_next(le);
-        if (le == start)
-        {
-            break;
-        }
-        if (le == &proc_list)
-        {
-            continue;
-        }
-        struct proc_struct *proc = le2proc(le, list_link);
-        if (proc != idleproc && proc->state == PROC_RUNNABLE)
-        {
-            return proc;
-        }
-    }
-    return NULL;
-}
-
-//lab4 请补充你在lab4中的代码
+//lab6 schedule: 通过当前调度类完成入队、选择下一进程和出队
 void schedule(void)
 {
     bool intr_flag;
@@ -121,14 +93,19 @@ void schedule(void)
     local_intr_save(intr_flag);
     {
         current->need_resched = 0;
-
-        next = find_next_runnable();
+        if (current->state == PROC_RUNNABLE)
+        {
+            sched_class_enqueue(current);
+        }
+        if ((next = sched_class_pick_next()) != NULL)
+        {
+            sched_class_dequeue(next);
+        }
         if (next == NULL)
         {
-            /* 没有其他就绪进程时退回 idleproc */
             next = idleproc;
         }
-
+        next->runs ++;
         if (next != current)
         {
             proc_run(next);

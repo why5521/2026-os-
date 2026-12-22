@@ -24,7 +24,8 @@ static void print_ticks()
     cprintf("%d ticks\n", TICK_NUM);
 #ifdef DEBUG_GRADE
     cprintf("End of Test.\n");
-    panic("EOT: kernel seems ok.");
+    /* lab6 的 priority 测试需要约 200 个 tick 才能结束，
+     * 这里不再在 100 ticks 处提前 panic，由测试进程自行退出。 */
 #endif
 }
 
@@ -95,12 +96,52 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+//lab6 function1-2 2413654 update interrupt_handler
+void interrupt_handler(struct trapframe *tf)
+{
+    uintptr_t cause = tf->cause & ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
+
+    switch (cause)
+    {
+    case IRQ_S_TIMER:
+        /* 重新设置下一次时钟中断，形成周期性时钟 */
+        clock_set_next_event();
+        
+        if (++ticks % TICK_NUM == 0)
+        {
+            print_ticks();
+        }
+        if (current != NULL)
+        {
+            sched_class_proc_tick(current);
+        }
+        break;
+    case IRQ_S_SOFT:
+        cprintf("supervisor software interrupt\n");
+        break;
+    case IRQ_S_EXT:
+        cprintf("supervisor external interrupt\n");
+        break;
+    default:
+        print_trapframe(tf);
+        break;
+    }
+}
 
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 
 
 //lab5 请补充你在lab5中的代码
+static inline size_t get_inst_len(uintptr_t epc)
+{
+    uint16_t inst = *(uint16_t *)epc;
+    if ((inst & 0x3) != 0x3)
+    {
+        return 2;
+    }
+    return 4;
+}
+
 void exception_handler(struct trapframe *tf)
 {
     switch (tf->cause)

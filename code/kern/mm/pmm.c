@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sync.h>
 #include <vmm.h>
+#include <proc.h>
 #include <riscv.h>
 
 // virtual address of physical page array
@@ -666,4 +667,74 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+// clear_parent_pte_u - 清除非叶子页表项的 U 位
+void clear_parent_pte_u(pde_t *pgdir, uintptr_t la)
+{
+    if (!(pgdir[PDX1(la)] & PTE_V))
+    {
+        return;
+    }
+    pgdir[PDX1(la)] &= ~PTE_U;
+    pde_t *pd0 = &((pde_t *)KADDR(PDE_ADDR(pgdir[PDX1(la)])))[PDX0(la)];
+    *pd0 &= ~PTE_U;
+}
+
+// print_pgdir - 打印当前页表中的有效映射，供 SYS_pgdir 使用
+void print_pgdir(void)
+{
+    cprintf("-------------------- BEGIN --------------------\n");
+
+    pde_t *pgdir = boot_pgdir_va;
+    if (current != NULL && current->mm != NULL)
+    {
+        pgdir = current->mm->pgdir;
+    }
+
+    /* 只遍历用户地址空间可覆盖的前两级表 */
+    size_t max_d1 = PDX1(USERTOP) + 1;
+    for (size_t i1 = 0; i1 < max_d1; i1++)
+    {
+        pde_t pde1 = pgdir[i1];
+        /* 跳过无效项与 1GB 大页（非叶子项不带 R/W/X） */
+        if (!(pde1 & PTE_V) || (pde1 & (PTE_R | PTE_W | PTE_X)))
+        {
+            continue;
+        }
+        pde_t *pd0 = (pde_t *)KADDR(PDE_ADDR(pde1));
+        for (size_t i0 = 0; i0 < NPTEENTRY; i0++)
+        {
+            pde_t pde0 = pd0[i0];
+            if (!(pde0 & PTE_V))
+            {
+                continue;
+            }
+            if (pde0 & (PTE_R | PTE_W | PTE_X))
+            {
+                /* 2MB 大页：直接输出 */
+                cprintf("  va 0x%016lx -> pa 0x%016lx (2M)\n",
+                        PGADDR(i1, i0, 0, 0), PDE_ADDR(pde0));
+                continue;
+            }
+            pte_t *pt = (pte_t *)KADDR(PDE_ADDR(pde0));
+            for (size_t i = 0; i < NPTEENTRY; i++)
+            {
+                pte_t pte = pt[i];
+                if (!(pte & PTE_V))
+                {
+                    continue;
+                }
+                uintptr_t la = PGADDR(i1, i0, i, 0);
+                cprintf("  va 0x%016lx -> pa 0x%016lx %s%s%s%s\n",
+                        la, PTE_ADDR(pte),
+                        (pte & PTE_U) ? "u" : "-",
+                        (pte & PTE_R) ? "r" : "-",
+                        (pte & PTE_W) ? "w" : "-",
+                        (pte & PTE_X) ? "x" : "-");
+            }
+        }
+    }
+
+    cprintf("-------------------- END --------------------\n");
 }

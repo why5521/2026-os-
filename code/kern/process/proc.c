@@ -82,7 +82,36 @@ void kernel_thread_entry(void);
 void forkrets(struct trapframe *tf);
 void switch_to(struct context *from, struct context *to);
 
-//lab6 function1-1 YOUR CODE update alloc_proc 
+//lab6 function1-1 2413654 update alloc_proc 
+// alloc_proc - 分配一个 proc_struct 并初始化其所有字段
+static struct proc_struct *
+alloc_proc(void) {
+    struct proc_struct *proc = kmalloc(sizeof(struct proc_struct));
+    if (proc != NULL) {
+        proc->state = PROC_UNINIT; // 进程状态：尚未初始化
+        proc->pid = -1;            // pid 待分配
+        proc->runs = 0;            // 运行时间片计数
+        proc->kstack = 0;          // 内核栈地址，setup_kstack 中分配
+        proc->need_resched = 0;    // 是否需要重新调度
+        proc->parent = NULL;       // 父进程
+        proc->mm = NULL;           // 地址空间，copy_mm 中设置
+        memset(&(proc->context), 0, sizeof(struct context));
+        proc->tf = NULL;             // 中断帧，copy_thread 中设置
+        proc->pgdir = boot_pgdir_pa; // 默认共享内核页表（保存物理地址）
+        proc->flags = 0;
+        memset(proc->name, 0, sizeof(proc->name));
+        proc->exit_code = 0;   // 退出码
+        proc->wait_state = 0;  // 等待状态
+        proc->cptr = proc->yptr = proc->optr = NULL; // 进程关系链
+        proc->rq = NULL;          // 运行队列
+        list_init(&(proc->run_link));     // 初始化运行队列链表节点
+        proc->time_slice = 0;      // 时间片
+        skew_heap_init(&(proc->lab6_run_pool)); // 初始化斜堆节点
+        proc->lab6_stride = 0;          // lab6 步长
+        proc->lab6_priority = 0;        // lab6 优先级
+    }
+    return proc;
+}
 
 // set_proc_name - set the name of proc
 char *
@@ -222,6 +251,26 @@ find_proc(int pid)
     return NULL;
 }
 
+//lab5 function2 2412114 update kernel_thread
+// kernel_thread - 用给定函数和参数创建一个内核线程
+int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags) {
+    struct trapframe tf;
+    memset(&tf, 0, sizeof(struct trapframe));
+
+    /* kernel_thread_entry 从 s0 取入口、从 s1 取参数 */
+    tf.gpr.s0 = (uintptr_t)fn;
+    tf.gpr.s1 = (uintptr_t)arg;
+
+    /* 新线程在内核态运行：SPP=1 表示 sret 返回 S 模式；
+     * SPIE=1 使 sret 后开中断；当前 SIE 清零 */
+    tf.status = read_csr(sstatus);
+    tf.status |= SSTATUS_SPP;
+    tf.status |= SSTATUS_SPIE;
+    tf.status &= ~SSTATUS_SIE;
+
+    tf.epc = (uintptr_t)kernel_thread_entry;
+    return do_fork(clone_flags, 0, &tf);
+}
 
 // setup_kstack - alloc pages with size KSTACKPAGE as process kernel stack
 static int
